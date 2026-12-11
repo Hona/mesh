@@ -32,27 +32,65 @@ pub(crate) fn run() -> i32 {
     0
 }
 
-/// One JSON-RPC message: the response, or None for a notification (or a response).
-pub(crate) fn handle(req: &Value) -> Option<Value> {
-    let id = req.get("id").cloned()?;
-    req.get("method")?;
-    let params = &req["params"];
-    let r = match req["method"].as_str().unwrap_or("") {
-        "initialize" => Ok(initialize(params)),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
-        "tools/call" => Ok(call(params)),
-        m => Err((-32601, format!("method not found: {m}"))),
-    };
-    Some(match r {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err((code, message)) => {
-            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-        }
-    })
+const REVISION: &str = "2026-07-28";
+
+fn server_info() -> Value {
+    json!({ "name": "mesh", "version": VERSION })
 }
 
-fn initialize(params: &Value) -> Value {
+/// One JSON-RPC message: the response, or None for a notification (or a response).
+pub(crate) fn handle(req: &Value) -> Option<Value> {
+    let id = req.get("id")?;
+    let method = req.get("method")?.as_str()?;
+    let params = &req["params"];
+    // HTTP requests from legacy and pooled clients may interleave. The envelope
+    // selects the wire format for this request, never for the whole daemon.
+    let meta = &params["_meta"];
+    let version = meta.get("io.modelcontextprotocol/protocolVersion");
+    if method != "server/discover" && version.is_some_and(|v| v != REVISION) {
+        return Some(json!({ "jsonrpc": "2.0", "id": id, "error": {
+            "code": -32022, "message": "Unsupported protocol version", "data": { "supported": [REVISION] }
+        }}));
+    }
+    let modern = method == "server/discover" || version.is_some();
+    if modern && !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
+        return Some(json!({ "jsonrpc": "2.0", "id": id, "error": {
+            "code": -32602, "message": "Missing client capabilities"
+        }}));
+    }
+    let mut result = match method {
+        "server/discover" => json!({
+            "supportedVersions": [REVISION],
+            "capabilities": { "tools": {} },
+            "instructions": instructions(),
+        }),
+        "initialize" => json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": { "tools": {} },
+            "serverInfo": server_info(),
+            "instructions": instructions(),
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        "tools/call" => call(params),
+        m => {
+            return Some(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method not found: {m}") } }),
+            );
+        }
+    };
+    if modern {
+        result["resultType"] = json!("complete");
+        result["_meta"]["io.modelcontextprotocol/serverInfo"] = server_info();
+        if matches!(method, "server/discover" | "tools/list") {
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
+        }
+    }
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn instructions() -> String {
     let devices: Vec<String> = app::devices()
         .iter()
         .map(|d| format!("{} ({})", d.name, d.os))
@@ -66,15 +104,10 @@ fn initialize(params: &Value) -> Value {
                 .to_string()
         })
         .unwrap_or_else(|_| "mesh".into());
-    json!({
-        "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-        "capabilities": { "tools": {} },
-        "serverInfo": { "name": "mesh", "version": VERSION },
-        "instructions": format!(
-            "Opencode mesh: devices {}. Load the \"mesh\" skill before using mesh tools. CLI: {cli}",
-            devices.join(", ")
-        ),
-    })
+    format!(
+        "Opencode mesh: devices {}. Load the \"mesh\" skill before using mesh tools. CLI: {cli}",
+        devices.join(", ")
+    )
 }
 
 fn tools() -> Value {

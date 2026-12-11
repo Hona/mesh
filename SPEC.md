@@ -842,7 +842,10 @@ ssh-ed25519 AAAA… opencode-mesh:air
   user only). opencode sends it from the config entry `"Bearer {file:<token path>}"` (§5.3
   step 9). Limits: 64 KiB of headers, 16 MiB body.
 - `mesh mcp` (hidden) serves the same on stdio (newline-delimited) for debugging.
-- Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- `server/discover` advertises `2026-07-28` for connection pooling. Per-request `_meta` selects
+  modern responses (`resultType`, server identity, private zero-TTL discovery and tool lists).
+  Legacy `initialize` and `notifications/initialized` remain available. Both support `ping`,
+  `tools/list` and `tools/call` without per-client state.
 - Tool results: `content` (readable text for the model) + `structuredContent` (same JSON as
   the CLI's `--json`). `isError` only for mesh-level errors (bad arguments); per-device
   failures live in `results`.
